@@ -73,6 +73,12 @@ func equal(t *testing.T, got, want string) {
 	}
 }
 
+func TestCompletionArguments(t *testing.T) {
+	checkRun(t, "usage: git recast completion", "completion")
+	checkRun(t, "unsupported shell", "completion", "unknown")
+	checkRun(t, "usage: git recast completion", "completion", "bash", "zsh")
+}
+
 func TestRecastDiffCherryPickAndRestore(t *testing.T) {
 	git, _ := testRepo(t)
 	parent, tip := git("rev-parse", "HEAD~"), git("rev-parse", "HEAD")

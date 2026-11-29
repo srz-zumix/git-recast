@@ -14,7 +14,8 @@ import (
 
 const usage = `Usage:
   git recast <commit|A..B> -- <command> [args...]
-  git recast restore`
+  git recast restore
+  git recast completion <bash|zsh>`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -29,6 +30,9 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
 		return nil
+	}
+	if len(args) > 0 && args[0] == "completion" && (len(args) == 1 || args[1] != "--") {
+		return writeCompletion(os.Stdout, args[1:])
 	}
 	restore := len(args) == 1 && args[0] == "restore"
 	if !restore && (len(args) < 3 || args[1] != "--") {

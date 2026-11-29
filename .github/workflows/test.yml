@@ -1,0 +1,42 @@
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+      - name: Validate release archives
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: |
+          output="$RUNNER_TEMP/git-recast-dist"
+          bash scripts/package-release.sh v0.0.0-ci "$output"
+          cd "$output"
+          sha256sum --strict --check SHA256SUMS
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              archive="git-recast_v0.0.0-ci_${os}_${arch}.tar.gz"
+              tar -tzf "$archive" git-recast README.md LICENSE git-recast.bash git-recast.zsh
+            done
+          done
