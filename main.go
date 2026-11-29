@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 )
 
 const usage = `Usage:
@@ -14,13 +17,15 @@ const usage = `Usage:
   git recast restore`
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "git-recast:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(ctx context.Context, args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
 		return nil
@@ -41,10 +46,10 @@ func run(args []string) error {
 	if restore {
 		return r.restore()
 	}
-	return r.recast(args[0], args[2:])
+	return r.recast(ctx, args[0], args[2:])
 }
 
-func (r repo) recast(spec string, command []string) error {
+func (r repo) recast(ctx context.Context, spec string, command []string) error {
 	if _, err := os.Stat(r.statePath()); !os.IsNotExist(err) {
 		if err != nil {
 			return err
@@ -94,8 +99,14 @@ func (r repo) recast(spec string, command []string) error {
 	if err := r.save(s); err != nil {
 		return err
 	}
-	if err := r.process(&s, targets, command, refs); err != nil {
+	if err := r.process(ctx, &s, targets, command, refs); err != nil {
 		return fmt.Errorf("%w; run git recast restore to recover", err)
+	}
+	for _, change := range s.Changes {
+		if change.OID == original.OID {
+			fmt.Fprintln(os.Stderr, "warning: HEAD is replaced; Git can show the inverse recast as staged. Restore before committing on this checkout.")
+			break
+		}
 	}
 	fmt.Printf("Recast %d commit(s); updated %d replace ref(s).\n", len(targets), len(s.Changes))
 	return nil
@@ -120,9 +131,12 @@ func (r repo) targets(spec string) ([]string, error) {
 	return []string{chomp(oid)}, nil
 }
 
-func (r repo) process(s *state, targets, command []string, refs map[string]string) error {
+func (r repo) process(ctx context.Context, s *state, targets, command []string, refs map[string]string) error {
 	var changes []replacement
 	for _, oid := range targets {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("recast interrupted: %w", err)
+		}
 		if err := r.checkout(s, head{OID: oid}); err != nil {
 			return err
 		}
@@ -131,6 +145,10 @@ func (r repo) process(s *state, targets, command []string, refs map[string]strin
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("command %q failed on %s: %w", command[0], oid, err)
+		}
+		// Wait for the editing command to exit before releasing the recovery lock.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("recast interrupted: %w", err)
 		}
 		if err := r.requireHead(head{OID: oid}); err != nil {
 			return err
@@ -192,6 +210,9 @@ func (r repo) process(s *state, targets, command []string, refs map[string]strin
 	s.RefsOnly, s.Changes = true, changes
 	if err := r.save(*s); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("recast interrupted: %w", err)
 	}
 	return r.publish(changes)
 }

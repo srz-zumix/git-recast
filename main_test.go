@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +60,7 @@ func testRepo(t *testing.T) (git func(...string) string, write func(string, stri
 
 func checkRun(t *testing.T, want string, args ...string) {
 	t.Helper()
-	err := run(args)
+	err := run(context.Background(), args)
 	if (want == "" && err != nil) || (want != "" && (err == nil || !strings.Contains(err.Error(), want))) {
 		t.Fatalf("run(%q) = %v; wanted %q", args, err, want)
 	}
@@ -176,6 +177,19 @@ func TestRestoreAfterGitFailure(t *testing.T) {
 	equal(t, git("symbolic-ref", "HEAD"), "refs/heads/main")
 	equal(t, git("status", "--short"), "")
 	checkRun(t, "", "restore")
+}
+
+func TestRestoreAfterInterruptedRecast(t *testing.T) {
+	git, _ := testRepo(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := run(ctx, []string{"HEAD~", "--", "sh", "-c", "exit 7"})
+	if err == nil || !strings.Contains(err.Error(), "recast interrupted") {
+		t.Fatalf("run returned %v; wanted interruption", err)
+	}
+	checkRun(t, "", "restore")
+	equal(t, git("symbolic-ref", "HEAD"), "refs/heads/main")
+	equal(t, git("replace", "-l"), "")
 }
 
 func TestRestoreRefusesExternalReplaceEdits(t *testing.T) {

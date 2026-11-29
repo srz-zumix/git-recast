@@ -33,7 +33,8 @@ are published. You can inspect a recast commit with `git show`, compare it with
 `git diff`, or switch to another branch or a suitable base and `git cherry-pick`
 the original commit ID to pick up the recast changes. If you recast `HEAD`
 itself, `git status` can show the difference between the unchanged index and
-the replacement tree; `git --no-replace-objects status` shows the original
+the replacement tree as a staged inverse change. Restore before committing on
+that checkout. Use `git --no-replace-objects status` to see the original
 history's view.
 
 ## Safety and recovery
