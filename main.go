@@ -51,18 +51,11 @@ func (r repo) recast(spec string, command []string) error {
 		}
 		return errors.New("a recast session already exists; run git recast restore first")
 	}
-	worktrees, err := r.git("worktree", "list", "--porcelain", "-z")
-	if err != nil {
+	if err := r.singleWorktree(); err != nil {
 		return err
 	}
-	n := 0
-	for _, field := range strings.Split(worktrees, "\x00") {
-		if strings.HasPrefix(field, "worktree ") {
-			n++
-		}
-	}
-	if n != 1 {
-		return errors.New("linked worktrees are not supported: refs/replace is shared")
+	if err := r.requireReplaceEnabled(); err != nil {
+		return err
 	}
 	if err := r.clean(); err != nil {
 		return err
@@ -89,6 +82,13 @@ func (r repo) recast(spec string, command []string) error {
 	refs, err := r.replaceRefs()
 	if err != nil {
 		return err
+	}
+	backups, err := r.refs(backupPrefix)
+	if err != nil {
+		return err
+	}
+	if len(backups) != 0 {
+		return fmt.Errorf("%s is already in use; refusing to overwrite backups", backupPrefix)
 	}
 	s := state{Worktree: r.gitDir, Original: original, Allowed: []head{original}}
 	if err := r.save(s); err != nil {
@@ -193,7 +193,7 @@ func (r repo) process(s *state, targets, command []string, refs map[string]strin
 	if err := r.save(*s); err != nil {
 		return err
 	}
-	return r.updateReplacements(changes)
+	return r.publish(changes)
 }
 
 func (r repo) makeCommit(oid, tree string) (string, error) {

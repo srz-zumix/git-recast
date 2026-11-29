@@ -64,8 +64,7 @@ func (r repo) git(args ...string) (string, error) { return r.gitInput(nil, args.
 
 func (r repo) gitInput(input io.Reader, args ...string) (string, error) {
 	options := []string{"--no-optional-locks", "-c", "core.hooksPath=" + os.DevNull,
-		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false",
-		"-c", "core.useReplaceRefs=true"}
+		"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false"}
 	cmd := exec.Command("git", append(options, args...)...)
 	cmd.Dir, cmd.Stdin = r.root, input
 	out, err := cmd.Output()
@@ -146,6 +145,37 @@ func (r repo) idle() error {
 	return nil
 }
 
+func (r repo) singleWorktree() error {
+	list, err := r.git("worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	n := 0
+	for _, field := range strings.Split(list, "\x00") {
+		if strings.HasPrefix(field, "worktree ") {
+			n++
+		}
+	}
+	if n != 1 {
+		return errors.New("linked worktrees are not supported: refs/replace is shared")
+	}
+	return nil
+}
+
+func (r repo) requireReplaceEnabled() error {
+	value, err := r.git("config", "--type=bool", "--get", "core.useReplaceRefs")
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return err
+		}
+	}
+	if chomp(value) == "false" {
+		return errors.New("core.useReplaceRefs is disabled; enable it before running git recast")
+	}
+	return nil
+}
+
 func (r repo) clean() error {
 	if err := r.idle(); err != nil {
 		return err
@@ -187,6 +217,9 @@ func (r repo) checkout(s *state, next head) error {
 	if _, err := r.git("checkout", "--detach", "--no-overwrite-ignore", next.OID); err != nil {
 		return err
 	}
+	if err := r.requireHead(next); err != nil {
+		return err
+	}
 	s.Allowed = []head{next}
 	return r.save(*s)
 }
@@ -224,7 +257,11 @@ func (r repo) returnWorktree(s *state) error {
 }
 
 func (r repo) replaceRefs() (map[string]string, error) {
-	out, err := r.git("for-each-ref", "--format=%(refname) %(objectname) %(symref)", "refs/replace/")
+	return r.refs(replacePrefix)
+}
+
+func (r repo) refs(prefix string) (map[string]string, error) {
+	out, err := r.git("for-each-ref", "--format=%(refname) %(objectname) %(symref)", prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -235,9 +272,9 @@ func (r repo) replaceRefs() (map[string]string, error) {
 		}
 		fields := strings.SplitN(line, " ", 3)
 		if len(fields) != 3 || fields[2] != "" {
-			return nil, fmt.Errorf("unsupported replace ref: %q", line)
+			return nil, fmt.Errorf("unsupported ref: %q", line)
 		}
-		refs[strings.TrimPrefix(fields[0], "refs/replace/")] = fields[1]
+		refs[strings.TrimPrefix(fields[0], prefix)] = fields[1]
 	}
 	return refs, nil
 }
@@ -246,28 +283,47 @@ func isOID(s string) bool {
 	return (len(s) == 40 || len(s) == 64) && strings.Trim(s, "0123456789abcdef") == ""
 }
 
-func (r repo) updateReplacements(changes []replacement) error {
-	if len(changes) == 0 {
-		return nil
+const replacePrefix = "refs/replace/"
+const backupPrefix = "refs/git-recast/backup/"
+
+func addRefEdit(input *strings.Builder, prefix, oid, old, new string) error {
+	if !isOID(oid) || (new != "" && !isOID(new)) || (old != "" && !isOID(old)) || (new == "" && old == "") {
+		return errors.New("invalid object ID in replace transaction")
 	}
-	var input strings.Builder
-	for _, change := range changes {
-		if !isOID(change.OID) || (change.New != "" && !isOID(change.New)) ||
-			(change.Old != "" && !isOID(change.Old)) {
-			return errors.New("invalid object ID in replace transaction")
-		}
-		ref := "refs/replace/" + change.OID
-		switch {
-		case change.New == "":
-			fmt.Fprintf(&input, "delete %s %s\n", ref, change.Old)
-		case change.Old == "":
-			fmt.Fprintf(&input, "create %s %s\n", ref, change.New)
-		default:
-			fmt.Fprintf(&input, "update %s %s %s\n", ref, change.New, change.Old)
-		}
+	ref := prefix + oid
+	switch {
+	case new == "":
+		fmt.Fprintf(input, "delete %s %s\n", ref, old)
+	case old == "":
+		fmt.Fprintf(input, "create %s %s\n", ref, new)
+	default:
+		fmt.Fprintf(input, "update %s %s %s\n", ref, new, old)
+	}
+	return nil
+}
+
+func (r repo) applyRefEdits(input *strings.Builder) error {
+	if input.Len() == 0 {
+		return nil
 	}
 	_, err := r.gitInput(strings.NewReader(input.String()), "update-ref", "--no-deref", "--stdin")
 	return err
+}
+
+func (r repo) publish(changes []replacement) error {
+	var input strings.Builder
+	for _, change := range changes {
+		if err := addRefEdit(&input, replacePrefix, change.OID, change.Old, change.New); err != nil {
+			return err
+		}
+		if change.Old != "" {
+			// Keep the previous replacement reachable even if Git prunes objects.
+			if err := addRefEdit(&input, backupPrefix, change.OID, "", change.Old); err != nil {
+				return err
+			}
+		}
+	}
+	return r.applyRefEdits(&input)
 }
 
 func (r repo) restore() error {
@@ -286,6 +342,12 @@ func (r repo) restore() error {
 		return errors.New("run git recast restore from the original worktree")
 	}
 	if !s.RefsOnly {
+		if err := r.singleWorktree(); err != nil {
+			return err
+		}
+		if err := r.requireReplaceEnabled(); err != nil {
+			return err
+		}
 		if err := r.returnWorktree(&s); err != nil {
 			return err
 		}
@@ -294,18 +356,32 @@ func (r repo) restore() error {
 		if err != nil {
 			return err
 		}
-		var undo []replacement
+		backups, err := r.refs(backupPrefix)
+		if err != nil {
+			return err
+		}
+		var undo strings.Builder
 		for _, change := range s.Changes {
 			switch refs[change.OID] {
 			case change.Old:
 				// Publication did not happen, or this ref is already restored.
 			case change.New:
-				undo = append(undo, replacement{OID: change.OID, Old: change.New, New: change.Old})
+				if err := addRefEdit(&undo, replacePrefix, change.OID, change.New, change.Old); err != nil {
+					return err
+				}
 			default:
 				return fmt.Errorf("refs/replace/%s was modified outside recast; refusing to overwrite it", change.OID)
 			}
+			if backup := backups[change.OID]; backup != "" {
+				if backup != change.Old {
+					return fmt.Errorf("%s%s was modified outside recast; refusing to overwrite it", backupPrefix, change.OID)
+				}
+				if err := addRefEdit(&undo, backupPrefix, change.OID, backup, ""); err != nil {
+					return err
+				}
+			}
 		}
-		if err := r.updateReplacements(undo); err != nil {
+		if err := r.applyRefEdits(&undo); err != nil {
 			return err
 		}
 	}
