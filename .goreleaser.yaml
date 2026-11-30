@@ -1,0 +1,25 @@
+version: 2
+
+project_name: git-recast
+
+builds:
+  - binary: git-recast
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_v{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [README.md, LICENSE]
+
+checksum:
+  name_template: SHA256SUMS
+
+release:
+  name_template: "{{ .Tag }}"
+  use_existing_draft: true
+  mode: keep-existing
+  replace_existing_artifacts: true
+  prerelease: auto

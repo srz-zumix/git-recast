@@ -10,6 +10,16 @@ With Go 1.22 or later and Git installed, run `go install .` from this repository
 and add Go's binary installation directory (`$(go env GOPATH)/bin` by default)
 to your `PATH`.
 
+### Shell completion
+
+Use the Cobra-generated scripts to complete the standalone `git-recast`
+command. Run `git-recast completion --help` for installation instructions for
+Bash, Zsh, Fish, or PowerShell. For example, in Bash:
+
+```bash
+source <(git-recast completion bash)
+```
+
 ## Usage
 
 ```sh
@@ -59,3 +69,9 @@ history's view.
   lock directory only after confirming the old process and its command have
   stopped. Then run `git recast restore`; keep `git-recast-state.json` until
   recovery finishes.
+
+## Releasing
+
+Release Drafter updates the GitHub release draft after changes land on `main`.
+Push the draft's version tag (for example, `v0.1.0`) to run tests and have
+GoReleaser upload and publish the Linux and macOS archives and `SHA256SUMS`.

@@ -12,11 +12,6 @@ import (
 	"syscall"
 )
 
-const usage = `Usage:
-  git recast <commit|A..B> -- <command> [args...]
-  git recast restore
-  git recast completion <bash|zsh>`
-
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -27,17 +22,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Println(usage)
-		return nil
+	// A ref can also be named after a Cobra subcommand. Keep the explicit
+	// recast form unambiguous and pass the command's arguments through verbatim.
+	if len(args) >= 3 && args[1] == "--" && args[0] != "__complete" && args[0] != "__completeNoDesc" {
+		return withRepo(func(r repo) error { return r.recast(ctx, args[0], args[2:]) })
 	}
-	if len(args) > 0 && args[0] == "completion" && (len(args) == 1 || args[1] != "--") {
-		return writeCompletion(os.Stdout, args[1:])
-	}
-	restore := len(args) == 1 && args[0] == "restore"
-	if !restore && (len(args) < 3 || args[1] != "--") {
-		return errors.New(usage)
-	}
+	cmd := newRootCommand()
+	cmd.SetArgs(append([]string{}, args...))
+	return cmd.ExecuteContext(ctx)
+}
+
+func withRepo(action func(repo) error) error {
 	r, err := openRepo()
 	if err != nil {
 		return err
@@ -47,10 +42,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer unlock()
-	if restore {
-		return r.restore()
-	}
-	return r.recast(ctx, args[0], args[2:])
+	return action(r)
 }
 
 func (r repo) recast(ctx context.Context, spec string, command []string) error {
