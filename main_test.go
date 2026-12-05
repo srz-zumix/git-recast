@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -71,6 +72,52 @@ func equal(t *testing.T, got, want string) {
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+}
+
+func TestCobraCompletion(t *testing.T) {
+	for _, args := range [][]string{
+		{"completion", "bash"},
+		{"completion", "zsh"},
+		{"completion", "fish"},
+		{"completion", "powershell"},
+		{"__complete", "HEAD...HE"},
+		{"__complete", "HEAD", ""},
+		{"__complete", "HEAD", "--", ""},
+	} {
+		t.Run(strings.Join(args, "/"), func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := newRootCommand()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if args[0] == "completion" {
+				if !strings.Contains(out.String(), "git-recast") {
+					t.Fatalf("no completion script for %s", args[1])
+				}
+				return
+			}
+			var want string
+			switch len(args) {
+			case 2:
+				want = "HEAD...HEAD\n"
+			case 3:
+				want = "--\n"
+			}
+			if got, _, ok := strings.Cut(out.String(), ":4\n"); !ok || got != want {
+				t.Fatalf("completion output = %q, want %q followed by the no-file directive", out.String(), want)
+			}
+		})
+	}
+}
+
+func TestRecastCompletionNamedRef(t *testing.T) {
+	git, _ := testRepo(t)
+	git("branch", "completion", "HEAD~")
+	checkRun(t, "", "completion", "--", "sh", "-c", `test "$1" = --help`, "sh", "--help")
+	checkRun(t, "", "restore")
 }
 
 func TestRecastDiffCherryPickAndRestore(t *testing.T) {
